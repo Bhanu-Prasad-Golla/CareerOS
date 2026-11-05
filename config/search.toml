@@ -1,0 +1,176 @@
+# CareerPilot AI - job discovery configuration (no secrets in this file).
+# Every online source is DISABLED until you review and enable it.
+# API keys go in environment variables, never here.
+
+cache_hours = 6     # HTTP responses are reused for this long (data/cache, not in Git)
+
+# Fresh-jobs scan (`python -m careerpilot scan`), designed to run every 4 hours.
+# NOT scheduled automatically - see README.
+[schedule]
+interval_hours = 4
+fresh_published_within_days = 1     # ask sources only for postings of the last day
+fresh_query_budget = 30             # generated search terms per scan
+min_hours_between_runs = 3.5        # an online source is not searched again sooner
+
+# ---------------------------------------------------------------- manual inbox
+# Jobs you found on LinkedIn / Indeed / StepStone / anywhere, saved as .txt files.
+[sources.manual]
+enabled = true
+inbox = "private/job_inbox"
+
+# Job-alert emails (LinkedIn, Indeed, StepStone, XING, Glassdoor, EURES, EURAXESS, ...)
+# saved as .eml/.html/.txt. Nothing is downloaded from those platforms.
+[sources.alerts]
+enabled = true
+folder = "private/job_inbox/alerts"
+
+# Posting links you paste, one per line: URL | title | company | location (optional parts)
+[sources.links]
+enabled = true
+file = "private/job_inbox/links.txt"
+
+# ---------------------------------------------------------------- Germany
+# Bundesagentur für Arbeit Jobsuche API (public, documented at jobsuche.api.bund.dev)
+[sources.bundesagentur]
+enabled = true
+where = "Deutschland"
+published_within_days = 30
+page_size = 50
+# Skill-based discovery: search terms are GENERATED from your approved facts
+# (core + adjacent engineering disciplines, German + English) and rotate through a
+# budget per run. See them with: python -m careerpilot terms
+skill_based = true
+generated_query_budget = 150
+offer_types = ["job", "internship_trainee"]
+# Broad internship / thesis terms (2026-11-04): catch small and mid-sized employers too
+queries = ["Masterarbeit Elektrotechnik", "Masterarbeit Embedded", "Abschlussarbeit Elektrotechnik",
+           "Master Thesis Embedded", "Master Thesis Electrical Engineering", "Masterarbeit Messtechnik",
+           "Masterarbeit Batterie", "Masterarbeit Leistungselektronik", "Masterarbeit FPGA",
+           "Masterarbeit Testautomatisierung", "Praktikum Elektronikentwicklung",
+           "Praktikum Hardwareentwicklung", "Praktikum Testautomatisierung", "Praktikum Messtechnik",
+           "Praktikum Leistungselektronik", "Praktikum Elektromobilität", "Praktikum FPGA",
+           "Praktikum Funktionale Sicherheit", "Praktikum Validierung", "Internship Embedded",
+           "Internship Test Automation", "Internship Electrical Engineering", "Internship Hardware",
+           "Internship Battery"]
+
+# Employer watch: exact employer names as they appear on the Bundesagentur (verified
+# 2026-11-03). See config/company_sources.md for how each target company is covered.
+employer_queries = ["Praktikum", "Werkstudent", "Masterarbeit", "Abschlussarbeit"]
+employers = [
+    { name = "Robert Bosch GmbH" },
+    { name = "ZF Friedrichshafen AG" },
+    { name = "Infineon Technologies AG" },
+    { name = "Siemens AG" },
+    { name = "Mercedes-Benz Group AG" },
+    { name = "BMW AG" },
+    { name = "Dr. Ing. h.c.F. Porsche Aktiengesellschaft" },
+    { name = "Airbus Defence and Space GmbH" },
+    { name = "Airbus Operations GmbH Werk Bremen" },
+    { name = "Rohde & Schwarz GmbH & Co. KG" },
+    { name = "Continental AG" },
+    { name = "Fraunhofer-Gesellschaft e.V. Zentrale München" },
+]
+
+# Thesis / internship / Werkstudent searches around priority university cities.
+# Universities and research institutes that post on the Bundesagentur are found here too.
+[sources.bundesagentur.city_search]
+radius_km = 40
+cities = ["Bremen", "Bremerhaven", "Hamburg", "Hannover", "Berlin", "München", "Stuttgart",
+          "Aachen", "Karlsruhe", "Oldenburg", "Osnabrück", "Braunschweig", "Wolfsburg", "Kiel",
+          "Nürnberg", "Erlangen", "Regensburg", "Ingolstadt", "Augsburg", "Ulm", "Friedrichshafen",
+          "Heilbronn", "Mannheim", "Darmstadt", "Frankfurt am Main", "Köln", "Düsseldorf",
+          "Dortmund", "Paderborn", "Bielefeld", "Dresden", "Leipzig", "Chemnitz"]
+queries = ["Masterarbeit", "Praktikum Elektrotechnik", "Werkstudent Elektrotechnik",
+           "Praktikum Embedded"]
+
+# ---------------------------------------------------------------- Germany + Europe
+# Adzuna developer API. Needs a free key:
+#   $env:CAREERPILOT_ADZUNA_APP_ID = "..."; $env:CAREERPILOT_ADZUNA_APP_KEY = "..."
+[sources.adzuna]
+enabled = false
+countries = ["de", "at", "nl", "be", "fr", "it", "es", "pl", "ch"]
+published_within_days = 30
+page_size = 50
+max_requests_per_run = 30     # free-tier quotas are shown in your Adzuna account
+queries = [
+    "embedded intern", "embedded working student", "fpga intern", "vhdl",
+    "embedded master thesis", "hil test intern", "functional safety intern",
+    "junior embedded software engineer", "test validation automotive",
+]
+
+# ---------------------------------------------------------------- company career sites
+# Add companies whose career pages run on these systems. The identifier is in
+# the career page URL, e.g. boards.greenhouse.io/<token>, jobs.lever.co/<site>,
+# jobs.smartrecruiters.com/<id>, <subdomain>.jobs.personio.de
+# Verified live 2026-11-04 (official public Greenhouse job-board API).
+[sources.greenhouse]
+enabled = true
+boards = [
+    { token = "helsing", company = "Helsing" },
+    { token = "isaraerospace", company = "Isar Aerospace" },
+    { token = "marvelfusion", company = "Marvel Fusion" },
+    { token = "alpineeagle", company = "Alpine Eagle" },
+    { token = "auterion", company = "Auterion" },
+    { token = "konux", company = "KONUX" },
+]
+
+[sources.lever]
+enabled = false
+sites = [
+    # { site = "examplecompany", company = "Example Company", region = "eu" },
+]
+
+# Verified live 2026-11-03: BoschGroup (includes ETAS) and Continental publish here.
+[sources.smartrecruiters]
+enabled = true
+max_pages = 3
+
+[[sources.smartrecruiters.companies]]
+id = "BoschGroup"
+company = "Bosch Group"
+country = "de"
+queries = ["Praktikum", "Werkstudent", "Masterarbeit", "Abschlussarbeit", "Internship", "Thesis", "ETAS"]
+
+[[sources.smartrecruiters.companies]]
+id = "Continental"
+company = "Continental"
+country = "de"
+queries = ["Praktikum", "Werkstudent", "Masterarbeit", "Abschlussarbeit", "Internship", "Thesis"]
+
+# Verified live 2026-11-04: ALTEN (engineering services; interns/theses).
+[[sources.smartrecruiters.companies]]
+id = "alten"
+company = "ALTEN"
+country = "de"
+queries = ["Praktikum", "Masterarbeit", "Abschlussarbeit", "Internship", "Thesis", "Werkstudent"]
+
+# Verified live 2026-11-04: Aumovio (Continental automotive spin-off).
+[[sources.smartrecruiters.companies]]
+id = "Aumovio"
+company = "Aumovio"
+country = "de"
+queries = ["Praktikum", "Werkstudent", "Masterarbeit", "Abschlussarbeit", "Internship", "Thesis"]
+
+# Verified live 2026-11-04 (public Personio XML job feeds).
+[sources.personio]
+enabled = true
+companies = [
+    { subdomain = "twaice", company = "TWAICE" },
+    { subdomain = "tozero", company = "tozero" },
+    { subdomain = "wandelbots", company = "Wandelbots" },
+    { subdomain = "magazino", company = "Magazino" },
+    { subdomain = "tado", company = "tado" },
+    { subdomain = "semron", company = "SEMRON" },
+    { subdomain = "blickfeld", company = "Blickfeld" },
+    { subdomain = "ororatech", company = "OroraTech" },
+    { subdomain = "stark", company = "STARK Defence" },
+    { subdomain = "1komma5grad", company = "1KOMMA5°" },
+]
+
+# ---------------------------------------------------------------- university portals / feeds
+# Only feeds that the portal publishes; robots.txt is checked before every fetch.
+[sources.rss]
+enabled = false
+feeds = [
+    # { name = "example-uni", url = "https://example.edu/jobs/feed.xml", company = "Example University" },
+]

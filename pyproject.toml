@@ -1,0 +1,10 @@
+[project]
+name = "careerpilot"
+version = "0.2.0"
+description = "CareerPilot AI - personal career automation system"
+requires-python = ">=3.11"
+dependencies = ["tzdata>=2024.1", "reportlab>=4.0", "playwright>=1.40"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

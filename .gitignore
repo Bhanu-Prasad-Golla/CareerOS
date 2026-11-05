@@ -1,0 +1,64 @@
+# ---------- PRIVATE: never commit ----------
+# Master CV, generated CVs/cover letters, any personal documents
+private/*
+!private/master_cv/
+private/master_cv/*
+!private/master_cv/README.md
+!private/generated/
+private/generated/*
+!private/generated/.gitkeep
+
+# Personal document types anywhere in the project
+*.pdf
+*.docx
+*.doc
+*.odt
+
+# Database files
+data/
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Credentials and secrets
+.env
+.env.*
+*.key
+*.pem
+*.p12
+credentials*.json
+secrets*.json
+token*.json
+cookies*.json
+
+# ---------- Python / tooling ----------
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+build/
+dist/
+
+# OS / editor
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/
+
+# CareerPilot private data
+/private/
+*.db
+*.sqlite
+*.sqlite3
+
+# CareerPilot runtime data
+/data/cache/
+*.cache

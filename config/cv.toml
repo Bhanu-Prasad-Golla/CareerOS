@@ -1,0 +1,26 @@
+# CV and cover-letter settings (your decisions of 2026-11-03). No personal data here.
+
+[cv]
+language = "en"                  # German-style CV layout, English language
+max_pages = 2                    # A4; content is reduced automatically to fit
+bullets_per_entry = 5            # 4-5 evidence-supported bullets where space allows
+min_bullets_per_entry = 3
+max_projects = 4
+include_photo = false            # decided: no photo
+include_birth_date = false       # decided: no date of birth
+include_nationality = false      # decided: no nationality
+show_work_permit = false         # decided: visa / work permit never mentioned
+location = "Bremen, Germany"     # decided: always this location (never the job's city)
+
+# Text fragments containing these terms are never printed (approved CV rules f41, f42).
+exclude_terms = ["CIARA", "TOEFL"]
+
+[cover_letter]
+language = "en"                  # decided: English, also for German-language postings
+generate_for_categories = ["A", "B"]
+
+[queue]
+# "High-quality P1 matches" prepared by `prepare --p1`
+categories = ["A", "B"]
+min_score = 75
+priorities = ["P1"]

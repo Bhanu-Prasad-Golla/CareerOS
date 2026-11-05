@@ -1,0 +1,47 @@
+<html><body>
+<form id="f" onsubmit="return false">
+<section id="p1">
+  <h2>Personal details</h2>
+  <label for="fn">First name *</label><input id="fn" name="firstName" required>
+  <label for="ln">Last name *</label><input id="ln" name="lastName" required>
+  <label for="em">E-mail *</label><input id="em" type="email" name="email" required>
+  <label for="em2">Confirm e-mail *</label><input id="em2" type="email" name="email2" required>
+  <label for="ph">Phone</label><input id="ph" type="tel" name="phone">
+  <label for="co">Country *</label>
+  <select id="co" name="country" required><option value="">Select</option>
+    <option value="AT">Austria</option><option value="DE">Germany</option></select>
+  <div id="err1" class="error" style="display:none"></div>
+  <button type="button" onclick="next1()">Next</button>
+</section>
+<section id="p2" style="display:none">
+  <h2>Documents</h2>
+  <div><label for="cv">Upload your CV (Lebenslauf) *</label><input id="cv" type="file" name="cv" required></div>
+  <div><label for="cl">Cover letter</label><input id="cl" type="file" name="coverLetter"></div>
+  <div><label for="tr">Transcript of records *</label><input id="tr" type="file" name="transcript" required></div>
+  <label for="msg">Message to the hiring team</label><textarea id="msg" name="message"></textarea>
+  <label><input type="checkbox" id="pp" name="privacy" required> I agree to the privacy policy *</label>
+  <div id="err2" class="error" style="display:none"></div>
+  <button type="button" onclick="submitApp()">Submit application</button>
+</section>
+</form>
+<div id="done" style="display:none"><h1>Thank you for your application!</h1>
+<p>Your reference number: APP-2026-0042</p></div>
+<script>
+function next1(){
+  const req=['fn','ln','em','em2','co'].filter(id=>!document.getElementById(id).value);
+  const e=document.getElementById('err1');
+  if(req.length){e.style.display='block';e.innerText='Please fill all required fields';
+    req.forEach(id=>document.getElementById(id).setAttribute('aria-invalid','true'));return;}
+  if(document.getElementById('em').value!==document.getElementById('em2').value){
+    e.style.display='block';e.innerText='E-mail addresses do not match';return;}
+  document.getElementById('p1').style.display='none';document.getElementById('p2').style.display='block';
+}
+function submitApp(){
+  const e=document.getElementById('err2');
+  if(!document.getElementById('cv').files.length||!document.getElementById('tr').files.length||
+     !document.getElementById('pp').checked){e.style.display='block';e.innerText='Missing documents or consent';return;}
+  document.getElementById('f').style.display='none';document.getElementById('done').style.display='block';
+  window.__submitted = {cv: document.getElementById('cv').files[0].name,
+                        cl: (document.getElementById('cl').files[0]||{}).name};
+}
+</script></body></html>
