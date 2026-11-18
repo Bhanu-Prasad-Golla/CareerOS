@@ -181,6 +181,47 @@ def cmd_questions(settings: Settings, args) -> int:
 
 
 # ---------------------------------------------------------------- Phase 2: jobs
+def cmd_careers_find(settings: Settings, args) -> int:
+    """Find the official careers page / job feed of every company in the target list."""
+    import csv
+    import json
+    from careerpilot.jobs.careers_finder import (PoliteFetcher, load_results, run_finder,
+                                                 save_results, seed_to_record, summary)
+    from careerpilot.jobs.discovery import FOUND_SOURCES_FILE
+
+    targets = settings.private_dir / "company_targets"
+    csv_path = Path(args.csv) if args.csv else next(iter(sorted(targets.glob("*.csv"))), None)
+    if csv_path is None or not csv_path.is_file():
+        print(f"Company list not found (looked in {targets}). Use --csv FILE.")
+        return 1
+    with open(csv_path, encoding="utf-8-sig", newline="") as fh:
+        names = [r["company_name"].strip() for r in csv.DictReader(fh) if r.get("company_name")]
+    if args.only:
+        wanted = [o.lower() for o in args.only]
+        names = [n for n in names if any(w in n.lower() for w in wanted)]
+    out_path = settings.project_root / FOUND_SOURCES_FILE
+    # verified seeds are taken as given (no crawling)
+    results = load_results(out_path)
+    for seed_file in sorted(targets.glob("verified_source_seeds_*.json")):
+        for seed in json.loads(seed_file.read_text(encoding="utf-8")):
+            rec = seed_to_record(seed)
+            if rec and (args.refresh or rec["name"] not in results):
+                results[rec["name"]] = rec
+    save_results(out_path, results)
+    done_names = [n for n in names if n not in results or args.refresh] if not args.refresh else names
+    print(f"{len(names)} companies in {csv_path.name}; checking {len(done_names)} "
+          f"(others were checked recently or come from the verified seeds file).")
+    fetcher = args._fetcher or PoliteFetcher(min_interval=1.5)
+    results = run_finder(names, out_path, fetcher=fetcher, workers=args.workers,
+                         refresh=args.refresh, limit=args.limit,
+                         progress=lambda d, t: print(f"  {d}/{t} checked", flush=True))
+    print("\nResult:", ", ".join(f"{k} {v}" for k, v in summary(results).items()))
+    usable = [r for r in results.values() if r["confidence"] == "verified"]
+    print(f"{len(usable)} companies now have a verified job source; `search` reads them automatically.")
+    print(f"Saved: {out_path}")
+    return 0
+
+
 def cmd_search(settings: Settings, args) -> int:
     from careerpilot.jobs.connectors.http import HttpClient
     from careerpilot.jobs.discovery import load_search_config, run_discovery
@@ -846,7 +887,12 @@ def cmd_render_reviewed(settings: Settings, args) -> int:
     print(f"Reviewed cover letter: {out['letter'] or '-'}")
     for m in out.get("motivation") or []:
         print(f"  motivation (not a fact - needs your OK): {m[:110]}")
-    print("Status: awaiting your approval - nothing has been submitted.")
+    if out.get("review_passed"):
+        print(f"3-step recruiter review: PASSED - report {out['report']}")
+        print("Status: awaiting your approval - nothing has been submitted.")
+    else:
+        print(f"3-step recruiter review: NOT passed - {out.get('review_error')}")
+        print("Status: DRAFT - not ready for approval. Nothing has been submitted.")
     return 0
 
 
@@ -871,6 +917,11 @@ def cmd_approve(settings: Settings, args) -> int:
         missing = [p for p in (app["cv"], app["letter"]) if p and not Path(p).is_file()]
         if not app["cv"] or missing:
             print(f"Cannot approve: document file missing {missing or ['CV']}")
+            return 1
+        from careerpilot.cv.recruiter_review import review_passed
+        if not review_passed(app["cv"]):
+            print("Cannot approve: the mandatory 3-step recruiter review has not passed "
+                  f"for {Path(app['cv']).name}.")
             return 1
         with conn:
             conn.execute("UPDATE applications SET status = 'approved', approved_by_user = 1, "
@@ -1072,6 +1123,75 @@ def cmd_remove_source(settings: Settings, args) -> int:
     return 0
 
 
+def cmd_networking(settings: Settings, args) -> int:
+    """Manual LinkedIn networking queue. Never contacts LinkedIn."""
+    from datetime import date
+    from careerpilot import networking as nw
+
+    conn = _open_db(settings)
+    if conn is None:
+        return 1
+    try:
+        nw.ensure_table(conn)
+        if args.nw_action == "add":
+            targets = {r[0] for r in conn.execute("SELECT name FROM watch_employers")}
+            cid = nw.add_contact(
+                conn, name=args.name, employer=args.employer, title=args.title,
+                profile_url=args.url, category=args.category, source_evidence=args.source,
+                location=args.location, related_job_id=args.job, target_companies=targets,
+                verified_on=str(date.today()))
+            row = conn.execute("SELECT * FROM contacts WHERE id=?", (cid,)).fetchone()
+            apps = nw.company_application_status(conn, args.employer)
+            print(f"Contact #{cid} added: score {row['score']} ({nw.priority(row['score'])}) - "
+                  f"{row['score_reason']}")
+            for a in apps:
+                print(f"  note: application at this company: {a}")
+            applied = None
+            if args.job:
+                j = conn.execute("SELECT j.title, a.status FROM jobs j LEFT JOIN applications a "
+                                 "ON a.job_id = j.id WHERE j.id = ? ORDER BY a.id DESC",
+                                 (args.job,)).fetchone()
+                if j and j["status"] == "submitted":
+                    applied = j["title"]
+            note = nw.draft_note(args.name.split()[0], args.employer, args.category,
+                                 applied_title=applied)
+            nw.set_note(conn, cid, note)
+            print(f"Draft note ({len(note)} chars): {note}")
+        elif args.nw_action == "list":
+            for r in nw.manual_queue(conn) if args.queue else conn.execute(
+                    "SELECT * FROM contacts ORDER BY score DESC, id"):
+                print(f"#{r['id']} [{r['state']}] {r['score']} {r['name']} | {r['title']} | "
+                      f"{r['employer']}\n    {r['profile_url']}\n    note: {r['note'] or '-'}")
+        elif args.nw_action == "note":
+            nw.set_note(conn, args.id, args.text)
+            print("Note saved.")
+        elif args.nw_action == "status":
+            nw.set_state(conn, args.id, args.state, args.confirmation)
+            print(f"Contact #{args.id} -> {args.state}")
+        elif args.nw_action == "report":
+            rows = conn.execute("SELECT * FROM contacts ORDER BY score DESC").fetchall()
+            out = settings.private_dir / "linkedin" / f"networking_report_{date.today()}.md"
+            out.parent.mkdir(parents=True, exist_ok=True)
+            lines = [f"# CareerPilot - Daily LinkedIn Networking Report {date.today()}", "",
+                     f"Contacts: {len(rows)}; awaiting manual sending: "
+                     f"{sum(r['state'] in ('shortlisted', 'awaiting_approval', 'ready_manual') for r in rows)}; "
+                     f"confirmed requests sent: {sum(r['state'] == 'request_sent' for r in rows)}; "
+                     "additional costs: 0.", ""]
+            for r in rows:
+                lines += [f"## {r['name']} - {r['title']}, {r['employer']} ({r['state']})",
+                          f"- Score {r['score']} ({nw.priority(r['score'])}): {r['score_reason']}",
+                          f"- Profile: {r['profile_url']}", f"- Evidence: {r['source_evidence']}",
+                          f"- Note: {r['note'] or '-'}", ""]
+            out.write_text("\n".join(lines), encoding="utf-8")
+            print(f"Report saved: {out}")
+    except nw.NetworkingError as e:
+        print(f"Not done: {e}")
+        return 1
+    finally:
+        conn.close()
+    return 0
+
+
 def cmd_linkedin(settings: Settings, args) -> int:
     from careerpilot.linkedin import (LinkedInError, add_item, approve_post, list_items,
                                       publish_post, set_status, whoami)
@@ -1155,6 +1275,15 @@ def build_parser() -> argparse.ArgumentParser:
                      help="only this source (repeatable), e.g. --source manual")
     sea.add_argument("--no-cache", action="store_true", help="ignore cached responses")
     sea.set_defaults(func=cmd_search)
+
+    cf = sub.add_parser("careers-find", help="find the official careers page / job feed of the "
+                                             "companies in private/company_targets (robots.txt respected)")
+    cf.add_argument("--csv", help="company list (default: the first CSV in private/company_targets)")
+    cf.add_argument("--only", action="append", help="only companies whose name contains this (repeatable)")
+    cf.add_argument("--limit", type=int, help="check at most N companies in this run")
+    cf.add_argument("--workers", type=int, default=8)
+    cf.add_argument("--refresh", action="store_true", help="re-check companies even if checked recently")
+    cf.set_defaults(func=cmd_careers_find)
 
     sho = sub.add_parser("shortlist", help="ranked list of scored jobs")
     sho.add_argument("--min-score", type=int, default=0)
@@ -1300,10 +1429,35 @@ def build_parser() -> argparse.ArgumentParser:
     lpb.add_argument("id", type=int)
     lpb.add_argument("--confirm-publish", action="store_true")
     li.set_defaults(func=cmd_linkedin)
+    nwp = sub.add_parser("networking", help="LinkedIn contacts: score, duplicate-check, draft "
+                         "notes, MANUAL sending queue (never contacts LinkedIn)")
+    nws = nwp.add_subparsers(dest="nw_action", required=True)
+    na = nws.add_parser("add", help="add a contact you found (real profile URL required)")
+    na.add_argument("name")
+    na.add_argument("--employer", required=True)
+    na.add_argument("--title", required=True)
+    na.add_argument("--url", required=True, help="linkedin.com/in/... profile link")
+    na.add_argument("--category", choices=["A", "B", "C"], required=True,
+                    help="A recruiter, B hiring manager, C engineer/alumnus")
+    na.add_argument("--source", required=True, help="where you saw them, e.g. 'hiring team box on job X'")
+    na.add_argument("--location")
+    na.add_argument("--job", type=int, help="related job ID")
+    nl = nws.add_parser("list")
+    nl.add_argument("--queue", action="store_true", help="only contacts awaiting manual sending")
+    nn = nws.add_parser("note", help="replace a contact's note (max 200 chars)")
+    nn.add_argument("id", type=int)
+    nn.add_argument("text")
+    nst = nws.add_parser("status", help="change state; request_sent/message_sent need --confirmation")
+    nst.add_argument("id", type=int)
+    nst.add_argument("state")
+    nst.add_argument("--confirmation")
+    nws.add_parser("report", help="write the daily networking report to private/linkedin")
+    nwp.set_defaults(func=cmd_networking)
     return parser
 
 
 def main(argv: list[str] | None = None, settings: Settings | None = None, http=None) -> int:
     args = build_parser().parse_args(argv)
     args._http = http  # tests inject a fake HTTP client; None => real client
+    args._fetcher = None  # tests inject a fake page fetcher for careers-find
     return args.func(settings or load_settings(), args)

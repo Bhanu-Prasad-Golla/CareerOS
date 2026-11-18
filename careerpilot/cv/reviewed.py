@@ -20,6 +20,7 @@ from pathlib import Path
 from careerpilot.cv.content import Entry, Line, build_content
 from careerpilot.cv.pdf import _cv_story, _render, page_count, render_letter
 from careerpilot.cv.prepare import _slug, _versioned
+from careerpilot.cv import recruiter_review as rr
 from careerpilot.jobs.freshness import BERLIN, utc_now
 from careerpilot.matching.taxonomy import find_skills
 
@@ -72,6 +73,7 @@ def render_reviewed(conn: sqlite3.Connection, job_id: int, spec_path: Path,
     cv = spec["cv"]
     approvals = spec.get("user_approved_private_facts") or {}
     cv_allowed = set(approvals.get("cv", {}))
+    base.role = cv.get("role", "")
     if "profile" in cv:
         base.profile = _lines(conn, cv["profile"], exclude)
     for section in ("experience", "projects"):
@@ -106,6 +108,13 @@ def render_reviewed(conn: sqlite3.Connection, job_id: int, spec_path: Path,
     folder = Path(spec_path).parent if Path(spec_path).parent.is_relative_to(out_root) else \
         out_root / f"{now:%Y-%m-%d}_job{job_id}_{_slug(job['company'])}"
     folder.mkdir(parents=True, exist_ok=True)
+
+    # Mandatory 3-step recruiter review: without it the documents stay a DRAFT.
+    review_error = None
+    try:
+        rr.validate(conn, job, spec, Path(spec_path).parent)
+    except rr.ThreeStepError as exc:
+        review_error = str(exc)
     name = _slug(printed.name)
     cv_path = _versioned(folder / f"CV_{name}_{_slug(job['company'])}_reviewed.pdf")
     cv_path.write_bytes(pdf)
@@ -139,8 +148,23 @@ def render_reviewed(conn: sqlite3.Connection, job_id: int, spec_path: Path,
         {"job_id": job_id, "cv": str(cv_path), "cover_letter": str(letter_path),
          "printed_lines_to_sources": printed.evidence, "cv_pages": pages,
          "motivation_statements_not_facts": motivation,
-         "status": "REVIEWED DRAFT - awaiting your approval; nothing has been submitted"},
+         "three_step_review": "passed" if review_error is None else f"NOT passed: {review_error}",
+         "status": ("REVIEWED - awaiting your approval; nothing has been submitted"
+                    if review_error is None else
+                    "DRAFT - 3-step recruiter review incomplete; not ready for approval")},
         ensure_ascii=False, indent=2), encoding="utf-8")
+    report = None
+    if review_error is None:
+        report = rr.write_report(folder, job, spec, cv_path, letter_path)
+    (folder / rr.REVIEW_FILE).write_text(json.dumps(
+        {"passed": review_error is None, "error": review_error, "cv": cv_path.name,
+         "cover_letter": letter_path.name if letter_path else None,
+         "initial_spec": (spec.get("three_step_review") or {}).get("initial_spec"),
+         "report": report.name if report else None, "checked_at": now.isoformat()},
+        ensure_ascii=False, indent=2), encoding="utf-8")
+    status = "awaiting_approval" if review_error is None else "draft"
+    note = ("Reviewed (3-step passed) - awaiting approval, not submitted" if review_error is None
+            else f"Draft - 3-step review incomplete: {review_error}"[:300])
 
     with conn:
         cv_id = conn.execute("INSERT INTO cv_versions (job_id, file_path, notes) VALUES "
@@ -152,11 +176,12 @@ def render_reviewed(conn: sqlite3.Connection, job_id: int, spec_path: Path,
                            "DESC LIMIT 1", (job_id,)).fetchone()
         if app and app["status"] in ("draft", "awaiting_approval"):
             conn.execute("UPDATE applications SET cv_version_id = ?, cover_letter_id = ?, "
-                         "notes = 'Reviewed draft - awaiting approval, not submitted', "
-                         "updated_at = datetime('now') WHERE id = ?", (cv_id, cl_id, app["id"]))
+                         "status = ?, notes = ?, updated_at = datetime('now') WHERE id = ?",
+                         (cv_id, cl_id, status, note, app["id"]))
         elif not app:
             conn.execute("INSERT INTO applications (job_id, cv_version_id, cover_letter_id, "
-                         "status, approved_by_user, notes) VALUES (?, ?, ?, "
-                         "'awaiting_approval', 0, 'Reviewed draft - not submitted')",
-                         (job_id, cv_id, cl_id))
-    return {"cv": cv_path, "letter": letter_path, "pages": pages, "motivation": motivation}
+                         "status, approved_by_user, notes) VALUES (?, ?, ?, ?, 0, ?)",
+                         (job_id, cv_id, cl_id, status, note))
+    return {"cv": cv_path, "letter": letter_path, "pages": pages, "motivation": motivation,
+            "review_passed": review_error is None, "review_error": review_error,
+            "report": report}

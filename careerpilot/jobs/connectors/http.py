@@ -78,6 +78,18 @@ class HttpClient:
         return json.loads(self.get_text(url, params, {"Accept": "application/json",
                                                       **(headers or {})}))
 
+    def post_json(self, url: str, body: dict, headers: dict | None = None):
+        """POST a JSON body (public search endpoints such as Workday career sites); not cached."""
+        data = json.dumps(body).encode()
+        req = urllib.request.Request(url, data=data, headers={
+            "User-Agent": USER_AGENT, "Content-Type": "application/json",
+            "Accept": "application/json", **(headers or {})})
+        self._wait()
+        self.requests += 1
+        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            charset = resp.headers.get_content_charset() or "utf-8"
+            return json.loads(resp.read().decode(charset, errors="replace"))
+
     def robots_allowed(self, url: str) -> bool:
         parts = urllib.parse.urlsplit(url)
         root = f"{parts.scheme}://{parts.netloc}"

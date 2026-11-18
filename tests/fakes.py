@@ -28,5 +28,12 @@ class FakeHttp:
         value = self._lookup(url)
         return value if isinstance(value, str) else json.dumps(value)
 
+    def post_json(self, url, body, headers=None):
+        self.calls.append((url, body, headers))
+        value = self._lookup(url)
+        if callable(value):
+            value = value(body)
+        return json.loads(value) if isinstance(value, str) else value
+
     def robots_allowed(self, url):
         return self.robots_ok

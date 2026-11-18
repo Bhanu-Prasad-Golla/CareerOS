@@ -57,7 +57,7 @@ def _register_fonts() -> tuple[str, str, str]:
 
 REG, BOLD, ITAL = _register_fonts()
 INK = colors.HexColor("#111111")
-MARGIN_X, MARGIN_Y = 2.0 * cm, 1.6 * cm
+MARGIN_X, MARGIN_Y = 2.0 * cm, 1.8 * cm
 WIDTH = A4[0] - 2 * MARGIN_X
 
 S = {
@@ -65,18 +65,17 @@ S = {
                            textColor=INK),
     "contact": ParagraphStyle("contact", fontName=REG, fontSize=9.6, leading=13,
                               alignment=TA_CENTER, textColor=INK),
-    "section": ParagraphStyle("section", fontName=BOLD, fontSize=11, leading=13.5,
-                              textColor=INK, spaceBefore=8, spaceAfter=0),
-    "body": ParagraphStyle("body", fontName=REG, fontSize=10, leading=13.2, textColor=INK),
+    "section": ParagraphStyle(
+    "section", fontName=BOLD,fontSize=12,leading=15,textColor=INK,spaceBefore=10,spaceAfter=0),
+    "body": ParagraphStyle(
+    "body", fontName=REG,fontSize=10.5, leading=14,textColor=INK),
     "justify": ParagraphStyle("justify", fontName=REG, fontSize=10, leading=13.2,
                               alignment=TA_JUSTIFY, textColor=INK),
     "left": ParagraphStyle("left", fontName=REG, fontSize=10, leading=13.2, textColor=INK),
     "right": ParagraphStyle("right", fontName=REG, fontSize=10, leading=13.2,
                             alignment=TA_RIGHT, textColor=INK),
     "sub": ParagraphStyle("sub", fontName=ITAL, fontSize=10, leading=13.2, textColor=INK),
-    "bullet": ParagraphStyle("bullet", fontName=REG, fontSize=10, leading=13,
-                             leftIndent=10, bulletIndent=0, textColor=INK,
-                             bulletFontName=REG, bulletFontSize=10),
+    "bullet": ParagraphStyle("bullet",fontName=REG,fontSize=10.5, leading=14,bulletFontName=REG,bulletFontSize=10.5),
     "letter": ParagraphStyle("letter", fontName=REG, fontSize=10.8, leading=15.2,
                              spaceAfter=9, alignment=TA_JUSTIFY, textColor=INK),
 }
@@ -168,15 +167,18 @@ def _skills(c: CVContent) -> list:
 def _cv_story(c: CVContent) -> list:
     contact = [x for x in c.contact if "linkedin" not in x.lower()]
     linked = [x for x in c.contact if "linkedin" in x.lower()]
-    story = [_p(c.name, "name"), _p("  |  ".join(contact), "contact")]
+    story = [_p(c.name, "name")]
+    if c.role:      # required order: Name, Job-specific Role, Professional Summary, ...
+        story.append(_p(c.role, "contact"))
+    story.append(_p("  |  ".join(contact), "contact"))
     if linked:
         story.append(_p(linked[0], "contact"))
     story.append(Spacer(1, 2))
     if c.profile:
-        story += _section("Summary")
+        story += _section("Professional Summary" if c.role else "Summary")
         story.append(_p(" ".join(x.text.rstrip(".") + "." for x in c.profile), "left"))
     if c.skills:
-        story += _section("Skills")
+        story += _section("Technical Skills" if c.role else "Skills")
         story += _skills(c)
     if c.experience:
         story += _section("Professional Experience")
@@ -205,7 +207,7 @@ def _cv_story(c: CVContent) -> list:
     if extra:   # one compact section, kept together
         names = [n for n, _ in extra]
         title = (", ".join(names[:-1]) + " & " + names[-1]) if len(names) > 1 else names[0]
-        if len(names) > 3:      # too long for one heading line
+        if len(names) > 3 or c.role:      # too long for one heading line / required name
             title = "Additional Information"
         story.append(KeepTogether(_section(title) + [
             Paragraph(f"<b>{escape(n)}:</b> {escape(v)}", S["body"]) for n, v in extra]))

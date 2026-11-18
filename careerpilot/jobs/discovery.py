@@ -59,9 +59,19 @@ def build_connector(name: str, config: dict, http, base_dir: Path, relevant=None
     source_cfg = {**((config.get("sources") or {}).get(name) or {}), **(extra or {})}
     if name in ("manual", "alerts", "links"):
         return cls(http, source_cfg, base_dir)
-    if name in ("smartrecruiters", "bundesagentur"):
+    if name in ("smartrecruiters", "bundesagentur", "workday"):
         return cls(http, source_cfg, relevant=relevant or (lambda job: True))
     return cls(http, source_cfg)
+
+
+FOUND_SOURCES_FILE = Path("private") / "company_targets" / "careers_sources.json"
+
+
+def with_found_sources(config: dict, base_dir: Path) -> dict:
+    """Add the company sources that `careers-find` verified (if that file exists)."""
+    from careerpilot.jobs.careers_finder import load_results, merge_found_sources
+    results = load_results(Path(base_dir) / FOUND_SOURCES_FILE)
+    return merge_found_sources(config, results) if results else config
 
 
 def hours_since_last_success(conn: sqlite3.Connection, source: str) -> float | None:
@@ -77,6 +87,7 @@ def run_discovery(conn: sqlite3.Connection, config: dict, http, base_dir: Path,
     """overrides: per-source config overrides (e.g. fresh-only scans);
     min_interval_hours: skip online sources searched successfully more recently."""
     overrides = overrides or {}
+    config = with_found_sources(config, base_dir)
     enabled = enabled_sources(config)
     names = only or enabled
     reports: list[SourceReport] = []

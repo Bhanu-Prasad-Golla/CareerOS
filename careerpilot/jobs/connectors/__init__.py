@@ -9,12 +9,14 @@ from careerpilot.jobs.connectors.company_boards import (
     SmartRecruitersConnector,
 )
 from careerpilot.jobs.connectors.feeds import FeedConnector
+from careerpilot.jobs.connectors.jsonld import JsonLdConnector
 from careerpilot.jobs.connectors.manual import ManualConnector
+from careerpilot.jobs.connectors.workday import WorkdayConnector
 
 CONNECTORS: dict[str, type[Connector]] = {
     c.name: c for c in (ManualConnector, AlertEmailConnector, LinkListConnector, BundesagenturConnector, AdzunaConnector,
                         GreenhouseConnector, LeverConnector, SmartRecruitersConnector,
-                        PersonioConnector, FeedConnector)
+                        PersonioConnector, FeedConnector, WorkdayConnector, JsonLdConnector)
 }
 
 __all__ = ["CONNECTORS", "Connector", "ConnectorError"]

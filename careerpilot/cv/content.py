@@ -57,6 +57,7 @@ class CVContent:
     awards: list[Line]
     evidence: dict[str, str] = field(default_factory=dict)   # printed text -> fact id
     additional: list[tuple[str, Line]] = field(default_factory=list)  # reviewed specs only
+    role: str = ""      # job-specific role under the name (3-step reviewed CVs)
 
 
 def _clean(text: str, exclude: list[str]) -> str | None:

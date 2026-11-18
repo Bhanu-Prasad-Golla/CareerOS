@@ -3,9 +3,9 @@
 [cv]
 language = "en"                  # German-style CV layout, English language
 max_pages = 2                    # A4; content is reduced automatically to fit
-bullets_per_entry = 5            # 4-5 evidence-supported bullets where space allows
+bullets_per_entry = 4            # 4-5 evidence-supported bullets where space allows
 min_bullets_per_entry = 3
-max_projects = 4
+max_projects = 3
 include_photo = false            # decided: no photo
 include_birth_date = false       # decided: no date of birth
 include_nationality = false      # decided: no nationality

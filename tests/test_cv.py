@@ -211,7 +211,8 @@ def test_reviewed_render_prints_exactly_and_queues_for_approval(facts, tmp_path)
     ev = json.loads((out["cv"].parent / "evidence_reviewed.json").read_text(encoding="utf-8"))
     assert sum("VHDL UART core detail" in k for k in ev["printed_lines_to_sources"]) == 5
     app = facts.execute("SELECT status, approved_by_user FROM applications").fetchone()
-    assert tuple(app) == ("awaiting_approval", 0)
+    assert tuple(app) == ("draft", 0)          # no 3-step review -> not ready for approval
+    assert not out["review_passed"] and "3-step" in out["review_error"]
 
 
 def test_private_fact_only_with_per_document_approval(facts, tmp_path):
@@ -254,6 +255,13 @@ def test_approve_records_approval_without_submitting(facts, tmp_path, settings, 
     from careerpilot.cli import main
     jid = _job(facts)
     prepare_application(facts, jid, CFG, settings.generated_dir)
+    assert main(["approve", str(jid)], settings=settings) == 1      # 3-step review missing
+    assert "3-step" in capsys.readouterr().out
+    from tests.test_three_step_review import reviewed_spec
+    from careerpilot.cv.reviewed import render_reviewed
+    out = render_reviewed(facts, jid, reviewed_spec(settings.generated_dir / "app"), CFG,
+                          settings.generated_dir)
+    assert out["review_passed"], out["review_error"]
     assert main(["approve", str(jid)], settings=settings) == 0
     app = facts.execute("SELECT status, approved_by_user, submitted_at FROM applications"
                         ).fetchone()
