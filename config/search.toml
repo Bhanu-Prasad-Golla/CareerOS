@@ -41,6 +41,12 @@ page_size = 50
 # budget per run. See them with: python -m careerpilot terms
 skill_based = true
 generated_query_budget = 150
+# Optional performance settings (defaults shown; nothing changes unless you uncomment):
+# Staged rollout (approved 2026-11-30): 0.75 s measured clean on a 163-request sample.
+# On any HTTP 429 the client falls back to the 1.5 s default for the rest of that run.
+# Set back to 1.5 (or delete the line) to revert.
+min_interval = 0.75
+# max_seconds = 3600     # time budget for this source; a partial result is reported, never silent
 offer_types = ["job", "internship_trainee"]
 # Broad internship / thesis terms (2026-11-04): catch small and mid-sized employers too
 queries = ["Masterarbeit Elektrotechnik", "Masterarbeit Embedded", "Abschlussarbeit Elektrotechnik",

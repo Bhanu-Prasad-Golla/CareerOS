@@ -577,7 +577,7 @@ def cmd_daily(settings: Settings, args) -> int:
         for r in reports:
             lines.append(f"{r.source:16} " + (f"ERROR: {r.error}" if r.error else
                          f"fetched {r.fetched}, relevant {r.relevant}, new {r.new}, "
-                         f"updated {r.duplicates}"))
+                         f"updated {r.duplicates}" + (f"  [PARTIAL: {r.note}]" if r.note else "")))
         if touched:
             marks = ",".join("?" * len(set(touched)))
             new_ids = [row[0] for row in conn.execute(
@@ -731,7 +731,8 @@ def cmd_scan(settings: Settings, args) -> int:
     for r in reports:
         state = (f"SKIPPED: {r.skipped}" if r.skipped else f"ERROR: {r.error}" if r.error
                  else f"fetched {r.fetched}, relevant {r.relevant}, new {r.new}, "
-                      f"updated {r.duplicates}")
+                      f"updated {r.duplicates}"
+                      + (f"  [PARTIAL: {r.note}]" if r.note else ""))
         lines.append(f"{r.source:16} {state}")
     p1 = [x for x in rank_rows(rows) if x.fresh.priority == "P1"]
     lines.append(f"New jobs - last 24 hours (P1, categories A-C): {len(p1)}")

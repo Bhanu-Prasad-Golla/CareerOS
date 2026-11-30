@@ -18,7 +18,9 @@ import base64
 import re
 
 from careerpilot.jobs.connectors.base import Connector, ConnectorError
+from careerpilot.jobs.freshness import parse_timestamp
 from careerpilot.jobs.models import RawJob, classify_job_type
+from careerpilot.jobs.store import MIN_DESCRIPTION
 
 BASE_URL = "https://rest.arbeitsagentur.de/jobboerse/jobsuche-service"
 SEARCH_URL = BASE_URL + "/pc/v6/jobs"
@@ -26,6 +28,7 @@ DETAILS_URL = BASE_URL + "/pc/v4/jobdetails/{code}"
 PUBLIC_CLIENT_KEY = "jobboerse-jobsuche"
 OFFER_TYPES = {"job": 1, "internship_trainee": 34}
 PAGE_URL = "https://www.arbeitsagentur.de/jobsuche/jobdetail/{ref}"
+MAX_CONSECUTIVE_FAILURES = 3      # then the source stops instead of timing out query by query
 
 
 def _location(item: dict) -> tuple[str | None, str | None]:
@@ -110,11 +113,7 @@ def apply_details(job: RawJob, detail: dict) -> RawJob:
 class BundesagenturConnector(Connector):
     name = "bundesagentur"
     access = "Public Jobsuche REST API (documented at jobsuche.api.bund.dev)"
-
-    def __init__(self, http, config: dict, relevant=None):
-        super().__init__(http, config)
-        self.relevant = relevant or (lambda job: True)
-        self.headers = {"X-API-Key": PUBLIC_CLIENT_KEY}
+    rate_limit_host = "rest.arbeitsagentur.de"
 
     def searches(self) -> list[dict]:
         """All search requests: nationwide keywords, city searches, employer watch."""
@@ -142,29 +141,94 @@ class BundesagenturConnector(Connector):
                 out.append(params)
         return out
 
+    def __init__(self, http, config: dict, relevant=None):
+        super().__init__(http, config)
+        self.relevant = relevant or (lambda job: True)
+        self.headers = {"X-API-Key": PUBLIC_CLIENT_KEY}
+        #: {external_id: change date} of details downloaded in this run (for the state file)
+        self.detail_dates: dict[str, str] = {}
+
+    def _unchanged(self, job: RawJob) -> str | None:
+        """Stored full text if this job is already known and has not changed at the source.
+
+        config["known_jobs"] = {external_id: (source_updated_at, description, last_downloaded)}
+        comes from the database (read-only) and a small state file that remembers the change
+        date at which each detail page was last downloaded. A job is only treated as unchanged
+        when the stored text is complete and the source's change date equals one of them -
+        otherwise it is downloaded again.
+        """
+        known = (self.config.get("known_jobs") or {}).get(job.external_id)
+        if not known:
+            return None
+        stored_updated, text, downloaded_at = known
+        current = parse_timestamp(job.source_updated_at)[0]
+        if current and current in (stored_updated, downloaded_at) and len(text or "") >= MIN_DESCRIPTION:
+            return text
+        return None
+
     def fetch(self) -> list[RawJob]:
         searches = self.searches()
         if not searches:
             raise ConnectorError("No queries, city_search or employers configured")
         found: dict[str, RawJob] = {}
+        failures = consecutive = done = 0
+        last_error = ""
         for params in searches:
-            data = self.http.get_json(SEARCH_URL, params, headers=self.headers)
+            if self.over_budget():
+                self.notes.append(f"time budget reached after {done} of {len(searches)} searches")
+                break
+            try:
+                data = self.http.get_json(SEARCH_URL, params, headers=self.headers)
+            except (OSError, ValueError) as exc:
+                failures += 1
+                consecutive += 1
+                last_error = str(exc) or exc.__class__.__name__
+                if consecutive >= MAX_CONSECUTIVE_FAILURES:
+                    if not found:
+                        raise ConnectorError(f"{consecutive} consecutive network errors, "
+                                             f"stopped: {last_error}") from exc
+                    self.notes.append(f"stopped after {consecutive} consecutive errors "
+                                      f"({done} of {len(searches)} searches done): {last_error}")
+                    break
+                continue
+            consecutive = 0
+            done += 1
             label = params.get("was") or ""
             if params.get("arbeitgeber"):
                 label = f"employer:{params['arbeitgeber']}" + (f" {label}" if label else "")
             for job in parse_bundesagentur(data):
                 job.query = label
                 found.setdefault(job.external_id, job)   # same job from several searches
+        if failures and not any("stopped" in n for n in self.notes):
+            self.notes.append(f"{failures} of {len(searches)} searches failed: {last_error}")
+        self.count("searches_done", done)
         jobs = []
         for job in found.values():
             if not self.relevant(job):
                 jobs.append(job)              # discovery filters it out; no detail request
                 continue
+            stored = self._unchanged(job)
+            if stored is not None:            # known and unchanged: reuse stored text
+                job.description = stored
+                self.count("details_skipped")
+                jobs.append(job)
+                continue
+            if self.over_budget():
+                self.count("details_not_fetched")
+                jobs.append(job)              # kept; scored on its title like a failed detail
+                continue
             code = base64.b64encode(job.external_id.encode()).decode()
             try:
                 detail = self.http.get_json(DETAILS_URL.format(code=code), headers=self.headers)
                 apply_details(job, detail)
+                self.count("details_fetched")
+                current = parse_timestamp(job.source_updated_at)[0]
+                if current:
+                    self.detail_dates[job.external_id] = current
             except (OSError, ValueError):
-                pass                          # keep the job; it is scored on its title
+                self.count("details_failed")     # keep the job; it is scored on its title
             jobs.append(job)
+        if self.counters.get("details_not_fetched"):
+            self.notes.append(f"time budget reached: {self.counters['details_not_fetched']} "
+                              "job details not downloaded (jobs kept, scored on title)")
         return jobs
