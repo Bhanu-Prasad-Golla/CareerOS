@@ -48,6 +48,9 @@ def germany_facet(facets: list, wanted: str = "germany") -> dict:
     return {}
 
 
+MAX_CONSECUTIVE_FAILURES = 3      # detail requests failing in a row before a tenant is abandoned
+
+
 class WorkdayConnector(Connector):
     name = "workday"
     access = "Public Workday career-site JSON endpoint (the one the site's own search uses)"
@@ -77,28 +80,56 @@ class WorkdayConnector(Connector):
                 break
         return jobs
 
+    def _fetch_tenant(self, t: dict, found: dict[str, RawJob]) -> None:
+        base, company = t["base"].rstrip("/"), t["company"]
+        facets = dict(t.get("facets") or {})
+        if not facets:
+            first = self.http.post_json(base + "/jobs", {"appliedFacets": {}, "limit": 1,
+                                                         "offset": 0, "searchText": ""})
+            facets = germany_facet(first.get("facets") or [])
+        for query in t.get("queries") or self.config.get("queries") or DEFAULT_QUERIES:
+            for job in self._search(base, company, query, facets):
+                found.setdefault(f"{base}{job.external_id}", job)
+        failures = 0
+        for key, job in list(found.items()):
+            if not key.startswith(base) or job.description or not self.relevant(job):
+                continue
+            if self.over_budget():
+                self.count("details_not_fetched")
+                continue
+            try:
+                detail = self.http.get_json(base + job.external_id).get("jobPostingInfo") or {}
+            except (OSError, ValueError):
+                self.count("details_failed")          # job kept; scored on its title
+                failures += 1
+                if failures >= MAX_CONSECUTIVE_FAILURES:
+                    raise ConnectorError(f"{failures} detail requests failed in a row")
+                continue
+            failures = 0
+            job.description = html_to_text(detail.get("jobDescription"))
+            job.url = job.apply_url = detail.get("externalUrl") or job.url
+            job.location = detail.get("location") or job.location
+            country = ((detail.get("country") or {}).get("descriptor") or "").lower()
+            job.country = _COUNTRY_CODES.get(country)
+
     def fetch(self) -> list[RawJob]:
         tenants = self.config.get("tenants") or []
         if not tenants:
             raise ConnectorError("No 'tenants' configured")
         found: dict[str, RawJob] = {}
+        failed: list[str] = []
         for t in tenants:
-            base, company = t["base"].rstrip("/"), t["company"]
-            facets = dict(t.get("facets") or {})
-            if not facets:
-                first = self.http.post_json(base + "/jobs", {"appliedFacets": {}, "limit": 1,
-                                                             "offset": 0, "searchText": ""})
-                facets = germany_facet(first.get("facets") or [])
-            for query in t.get("queries") or self.config.get("queries") or DEFAULT_QUERIES:
-                for job in self._search(base, company, query, facets):
-                    found.setdefault(f"{base}{job.external_id}", job)
-            for key, job in list(found.items()):
-                if not key.startswith(base) or job.description or not self.relevant(job):
-                    continue
-                detail = self.http.get_json(base + job.external_id).get("jobPostingInfo") or {}
-                job.description = html_to_text(detail.get("jobDescription"))
-                job.url = job.apply_url = detail.get("externalUrl") or job.url
-                job.location = detail.get("location") or job.location
-                country = ((detail.get("country") or {}).get("descriptor") or "").lower()
-                job.country = _COUNTRY_CODES.get(country)
+            if self.over_budget():
+                self.notes.append(f"time budget reached; {len(tenants) - len(failed)} "
+                                  "tenants not all searched")
+                break
+            try:
+                self._fetch_tenant(t, found)
+            except (ConnectorError, OSError, ValueError) as exc:
+                # one failing employer must not discard the others (jobs already found stay)
+                failed.append(t["company"])
+                self.notes.append(f"{t['company']} skipped: {str(exc) or exc.__class__.__name__}")
+        self.count("tenants_failed", len(failed))
+        if failed and len(failed) == len(tenants) and not found:
+            raise ConnectorError("all tenants failed: " + "; ".join(self.notes))
         return list(found.values())

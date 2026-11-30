@@ -396,3 +396,61 @@ def test_production_config_enables_075_for_bundesagentur_only():
     cfg = load_search_config(Path(__file__).resolve().parent.parent / "config" / "search.toml")
     assert cfg["sources"]["bundesagentur"]["min_interval"] == 0.75
     assert all("min_interval" not in c for n, c in cfg["sources"].items() if n != "bundesagentur")
+
+
+# ------------------------------------------------------------------ Workday tenant isolation
+WD_A = "https://a.wd3.myworkdayjobs.com/wday/cxs/a/Jobs"
+WD_B = "https://b.wd3.myworkdayjobs.com/wday/cxs/b/Jobs"
+WD_FACETS = {"locationCountry": ["g"]}
+
+
+def wd_search(title, path):
+    return lambda body: {"total": 1, "jobPostings": [
+        {"title": title, "externalPath": path, "locationsText": "Munich"}]}
+
+
+WD_DETAIL = {"jobPostingInfo": {"jobDescription": "<p>VHDL and Python</p>",
+                                "country": {"descriptor": "Germany"}}}
+
+
+def wd_tenants(*pairs):
+    return {"tenants": [{"base": b, "company": c, "facets": WD_FACETS} for b, c in pairs],
+            "queries": ["Intern"]}
+
+
+def test_workday_failing_tenant_is_skipped_and_others_are_kept():
+    from careerpilot.jobs.connectors.workday import WorkdayConnector
+    http = FakeHttp({WD_B + "/jobs": wd_search("FPGA Intern", "/job/B_1"),
+                     WD_B + "/job/B_1": WD_DETAIL})          # tenant A: every URL -> network error
+    c = WorkdayConnector(http, wd_tenants((WD_A, "Alpha"), (WD_B, "Beta")))
+    jobs = c.fetch()
+    assert [j.company for j in jobs] == ["Beta"] and "VHDL" in jobs[0].description
+    assert any("Alpha skipped" in n for n in c.notes) and c.counters["tenants_failed"] == 1
+
+
+def test_workday_failed_detail_keeps_the_job_and_continues():
+    from careerpilot.jobs.connectors.workday import WorkdayConnector
+    http = FakeHttp({WD_A + "/jobs": wd_search("FPGA Intern", "/job/A_1")})   # detail URL missing
+    c = WorkdayConnector(http, wd_tenants((WD_A, "Alpha")))
+    jobs = c.fetch()
+    assert len(jobs) == 1 and jobs[0].description == "" and c.counters["details_failed"] == 1
+    assert not c.notes
+
+
+def test_workday_all_tenants_failing_still_raises():
+    from careerpilot.jobs.connectors.workday import WorkdayConnector
+    c = WorkdayConnector(FakeHttp({}), wd_tenants((WD_A, "Alpha"), (WD_B, "Beta")))
+    with pytest.raises(ConnectorError, match="all tenants failed"):
+        c.fetch()
+
+
+def test_workday_partial_run_is_reported_and_not_recorded_as_success(tmp_path):
+    s, conn = make_env(tmp_path)
+    cfg = {"sources": {"workday": {**wd_tenants((WD_A, "Alpha"), (WD_B, "Beta")), "enabled": True}}}
+    http = FakeHttp({WD_B + "/jobs": wd_search("FPGA Intern", "/job/B_1"),
+                     WD_B + "/job/B_1": WD_DETAIL})
+    reports, _ = run_discovery(conn, cfg, http, s.project_root)
+    r = reports[0]
+    assert r.error is None and r.fetched == 1 and "Alpha skipped" in r.note
+    row = conn.execute("SELECT ok, error FROM source_runs WHERE source='workday'").fetchone()
+    assert row[0] == 0 and row[1].startswith("partial:")
