@@ -42,12 +42,11 @@ class GreenhouseConnector(Connector):
     access = "Public Greenhouse job-board API published by each company"
 
     def fetch(self) -> list[RawJob]:
-        jobs: list[RawJob] = []
-        for board in _entries(self.config, "boards", ("token", "company")):
+        def one(board):
             url = f"https://boards-api.greenhouse.io/v1/boards/{board['token']}/jobs"
-            jobs.extend(parse_greenhouse(self.http.get_json(url, {"content": "true"}),
-                                         board["company"]))
-        return jobs
+            return parse_greenhouse(self.http.get_json(url, {"content": "true"}), board["company"])
+        return _fetch_feeds(self, _entries(self.config, "boards", ("token", "company")), one,
+                            "Greenhouse")
 
 
 # ---------------------------------------------------------------- Lever
@@ -83,13 +82,12 @@ class LeverConnector(Connector):
     access = "Public Lever postings API published by each company"
 
     def fetch(self) -> list[RawJob]:
-        jobs: list[RawJob] = []
-        for site in _entries(self.config, "sites", ("site", "company")):
+        def one(site):
             host = "api.eu.lever.co" if site.get("region") == "eu" else "api.lever.co"
             data = self.http.get_json(f"https://{host}/v0/postings/{site['site']}",
                                       {"mode": "json"})
-            jobs.extend(parse_lever(data, site["company"]))
-        return jobs
+            return parse_lever(data, site["company"])
+        return _fetch_feeds(self, _entries(self.config, "sites", ("site", "company")), one, "Lever")
 
 
 # ---------------------------------------------------------------- SmartRecruiters
@@ -201,15 +199,36 @@ class PersonioConnector(Connector):
     access = "Public Personio XML job feed published by each company"
 
     def fetch(self) -> list[RawJob]:
-        jobs: list[RawJob] = []
-        for entry in _entries(self.config, "companies", ("subdomain", "company")):
+        def one(entry):
             xml_text = self.http.get_text(
                 f"https://{entry['subdomain']}.jobs.personio.de/xml", {"language": "en"})
-            jobs.extend(parse_personio_xml(xml_text, entry["subdomain"], entry["company"]))
-        return jobs
+            return parse_personio_xml(xml_text, entry["subdomain"], entry["company"])
+        return _fetch_feeds(self, _entries(self.config, "companies", ("subdomain", "company")),
+                            one, "Personio")
 
 
 # ---------------------------------------------------------------- helpers
+def _fetch_feeds(connector: Connector, entries: list[dict], fetch_one, label: str) -> list[RawJob]:
+    """Read one public feed per company. A removed or broken feed (HTTP 404/429, bad XML) is
+    skipped and named in connector.notes; the other companies' jobs are kept. Only when every
+    feed fails does the source report an error."""
+    jobs: list[RawJob] = []
+    failed = 0
+    for entry in entries:
+        if connector.over_budget():
+            connector.notes.append("time budget reached; some employer feeds not checked")
+            break
+        try:
+            jobs.extend(fetch_one(entry))
+        except (ConnectorError, OSError, ValueError) as exc:
+            failed += 1
+            connector.notes.append(f"{entry['company']} skipped: {str(exc) or exc.__class__.__name__}")
+    connector.count("feeds_failed", failed)
+    if entries and failed == len(entries):
+        raise ConnectorError(f"all {label} feeds failed: " + "; ".join(connector.notes))
+    return jobs
+
+
 def _entries(config: dict, key: str, required: tuple[str, ...]) -> list[dict]:
     entries = config.get(key) or []
     if not entries:

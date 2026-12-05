@@ -454,3 +454,88 @@ def test_workday_partial_run_is_reported_and_not_recorded_as_success(tmp_path):
     assert r.error is None and r.fetched == 1 and "Alpha skipped" in r.note
     row = conn.execute("SELECT ok, error FROM source_runs WHERE source='workday'").fetchone()
     assert row[0] == 0 and row[1].startswith("partial:")
+
+
+# ------------------------------------------------------------------ Personio feed isolation
+PERSONIO_XML = ("<?xml version='1.0'?><workzag-jobs><position><id>7</id><name>FPGA Intern</name>"
+                "<office>Munich</office><createdAt>2026-12-01T08:00:00+00:00</createdAt>"
+                "<jobDescriptions><jobDescription><name>Tasks</name><value>VHDL</value>"
+                "</jobDescription></jobDescriptions></position></workzag-jobs>")
+PERSONIO_CFG = {"companies": [{"subdomain": "gone", "company": "Gone GmbH"},
+                              {"subdomain": "ok", "company": "Ok GmbH"}]}
+
+
+def test_personio_failing_feed_is_skipped_and_others_are_kept():
+    from careerpilot.jobs.connectors.company_boards import PersonioConnector
+    http = FakeHttp({"https://ok.jobs.personio.de/xml": PERSONIO_XML})   # 'gone' -> network error
+    c = PersonioConnector(http, PERSONIO_CFG)
+    jobs = c.fetch()
+    assert [j.company for j in jobs] == ["Ok GmbH"]
+    assert any("Gone GmbH skipped" in n for n in c.notes) and c.counters["feeds_failed"] == 1
+
+
+def test_personio_all_feeds_failing_still_raises():
+    from careerpilot.jobs.connectors.company_boards import PersonioConnector
+    with pytest.raises(ConnectorError, match="all Personio feeds failed"):
+        PersonioConnector(FakeHttp({}), PERSONIO_CFG).fetch()
+
+
+def test_personio_partial_run_is_reported_not_recorded_as_success(tmp_path):
+    s, conn = make_env(tmp_path)
+    cfg = {"sources": {"personio": {**PERSONIO_CFG, "enabled": True}}}
+    reports, _ = run_discovery(conn, cfg, FakeHttp({"https://ok.jobs.personio.de/xml": PERSONIO_XML}),
+                               s.project_root)
+    r = reports[0]
+    assert r.error is None and r.fetched == 1 and "Gone GmbH skipped" in r.note
+    row = conn.execute("SELECT ok, error FROM source_runs WHERE source='personio'").fetchone()
+    assert row[0] == 0 and row[1].startswith("partial:")
+
+
+# ------------------------------------------------------------------ Greenhouse / Lever feed isolation
+GH_OK = {"jobs": [{"id": 1, "title": "FPGA Intern", "location": {"name": "Munich, Germany"},
+                   "absolute_url": "https://gh/1", "content": "VHDL"}]}
+LV_OK = [{"id": "x1", "text": "Embedded Intern", "hostedUrl": "https://lever/x1",
+          "categories": {"location": "Berlin, Germany"}, "descriptionPlain": "C and VHDL",
+          "createdAt": 1764500000000}]
+
+
+def test_greenhouse_failing_board_is_skipped_and_others_are_kept():
+    from careerpilot.jobs.connectors.company_boards import GreenhouseConnector
+    cfg = {"boards": [{"token": "gone", "company": "Gone"}, {"token": "ok", "company": "Ok"}]}
+    http = FakeHttp({"https://boards-api.greenhouse.io/v1/boards/ok/jobs": GH_OK})
+    c = GreenhouseConnector(http, cfg)
+    jobs = c.fetch()
+    assert [j.company for j in jobs] == ["Ok"] and any("Gone skipped" in n for n in c.notes)
+    with pytest.raises(ConnectorError, match="all Greenhouse feeds failed"):
+        GreenhouseConnector(FakeHttp({}), cfg).fetch()
+
+
+def test_lever_failing_site_is_skipped_and_others_are_kept():
+    from careerpilot.jobs.connectors.company_boards import LeverConnector
+    cfg = {"sites": [{"site": "gone", "company": "Gone"},
+                     {"site": "ok", "company": "Ok", "region": "eu"}]}
+    http = FakeHttp({"https://api.eu.lever.co/v0/postings/ok": LV_OK})
+    c = LeverConnector(http, cfg)
+    jobs = c.fetch()
+    assert [j.company for j in jobs] == ["Ok"] and any("Gone skipped" in n for n in c.notes)
+    with pytest.raises(ConnectorError, match="all Lever feeds failed"):
+        LeverConnector(FakeHttp({}), cfg).fetch()
+
+
+def test_company_feeds_honour_time_budget_and_misconfiguration_still_errors():
+    from careerpilot.jobs.connectors.company_boards import LeverConnector
+    c = LeverConnector(FakeHttp({}), {"sites": [{"site": "a", "company": "A"}], "max_seconds": 1e-9})
+    assert c.fetch() == [] and any("time budget" in n for n in c.notes)
+    with pytest.raises(ConnectorError, match="No 'sites' configured"):
+        LeverConnector(FakeHttp({}), {}).fetch()
+
+
+def test_greenhouse_partial_run_is_reported_not_recorded_as_success(tmp_path):
+    s, conn = make_env(tmp_path)
+    cfg = {"sources": {"greenhouse": {"enabled": True, "boards": [
+        {"token": "gone", "company": "Gone"}, {"token": "ok", "company": "Ok"}]}}}
+    http = FakeHttp({"https://boards-api.greenhouse.io/v1/boards/ok/jobs": GH_OK})
+    reports, _ = run_discovery(conn, cfg, http, s.project_root)
+    assert reports[0].error is None and "Gone skipped" in reports[0].note
+    row = conn.execute("SELECT ok, error FROM source_runs WHERE source='greenhouse'").fetchone()
+    assert row[0] == 0 and row[1].startswith("partial:")
