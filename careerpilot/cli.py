@@ -224,7 +224,7 @@ def cmd_careers_find(settings: Settings, args) -> int:
 
 def cmd_search(settings: Settings, args) -> int:
     from careerpilot.jobs.connectors.http import HttpClient
-    from careerpilot.jobs.discovery import load_search_config, run_discovery
+    from careerpilot.jobs.discovery import load_search_config, run_discovery, with_found_sources
 
     if not settings.search_config.is_file():
         print(f"Search configuration not found: {settings.search_config}")
@@ -237,8 +237,35 @@ def cmd_search(settings: Settings, args) -> int:
         http = args._http or HttpClient(
             cache_dir=None if args.no_cache else settings.data_dir / "cache",
             cache_ttl=float(config.get("cache_hours", 6)) * 3600)
+        # Show saved evidence immediately; these are not newly verified vacancies.
+        _print_search_matches(conn, label="SAVED MATCHES (not freshly verified)", limit=args.limit)
+        config = with_found_sources(config, settings.project_root)
+        names = args.source or [n for n, c in config.get("sources", {}).items() if c.get("enabled")]
+        # Stable precedence: local imports, compact employer feeds, expensive searches.
+        order = {n: i for i, n in enumerate(("manual", "alerts", "links", "greenhouse",
+                                             "personio", "smartrecruiters", "bundesagentur",
+                                             "jsonld", "workday"))}
+        names = sorted(dict.fromkeys(names), key=lambda n: order.get(n, 50))
+        overrides = {}
+        if not args.full:
+            overrides = {n: {"max_seconds": 90} for n in names
+                         if n in ("greenhouse", "personio", "smartrecruiters", "bundesagentur", "workday")}
+            if "bundesagentur" in overrides:
+                overrides["bundesagentur"].update(generated_query_budget=10, max_searches=40)
+            print("QUICK SEARCH: limited source sweep; search --full checks the broader plan. "
+                  "Time budgets are soft: an in-flight request/retry can finish afterward.", flush=True)
+        else:
+            print("FULL SEARCH: broader configured sweep; slow sources may take several minutes.", flush=True)
+        def show_source(report, ids):
+            state = (f"ERROR: {report.error}" if report.error else
+                     f"{report.fetched} fetched, {report.new} new, {report.duplicates} existing")
+            print(f"[{report.source}] {state} ({report.seconds:.1f}s)", flush=True)
+            if report.note:
+                print(f"  PARTIAL: {report.note}", flush=True)
+            if ids:
+                _print_search_matches(conn, ids, label=f"MATCHES FROM {report.source}", limit=args.limit)
         reports, touched = run_discovery(conn, config, http, settings.project_root,
-                                         only=args.source)
+                                         only=names, overrides=overrides, on_source=show_source)
     finally:
         conn.close()
     if not reports:
@@ -255,8 +282,46 @@ def cmd_search(settings: Settings, args) -> int:
             extra = f", {r.outside_europe} outside Europe skipped" if r.outside_europe else ""
             print(f"{r.source:16} fetched {r.fetched}, relevant {r.relevant}, new {r.new}, "
                   f"duplicates {r.duplicates}{extra}")
-    print(f"Scored {len(set(touched))} job(s). Run: python -m careerpilot shortlist")
+        if r.note:
+            print(f"  PARTIAL: {r.note}")
+    print(f"Scored {len(set(touched))} job(s). Full saved list: python -m careerpilot shortlist")
     return 1 if failed and not touched else 0
+
+
+def _print_search_matches(conn, ids=None, *, label: str, limit: int = 10) -> None:
+    """Display saved/scored evidence, without asserting current employer availability."""
+    from careerpilot.jobs.ranking import rank_rows
+    sql = ("SELECT j.*, m.score, m.details, m.category FROM jobs j "
+           "JOIN job_matches m ON m.job_id=j.id WHERE m.category IN ('A','B','C') "
+           "AND j.job_type IN ('internship','master_thesis','werkstudent') "
+           "AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id=j.id "
+           "AND a.status='submitted')")
+    params = []
+    if ids is not None:
+        params = sorted(set(ids))
+        if not params:
+            return
+        sql += " AND j.id IN (" + ",".join("?" for _ in params) + ")"
+    all_ranked = rank_rows(conn.execute(sql, params).fetchall())
+    eligible = [x for x in all_ranked if x.fresh.age_max_h is not None
+                and 0 <= x.fresh.age_max_h <= 30 * 24
+                and (x.deadline_days is None or x.deadline_days >= 0)]
+    recent = [x for x in eligible if x.fresh.age_max_h <= 7 * 24]
+    ranked = recent or eligible
+    window = "0-7 days" if recent else "8-30 days fallback"
+    print(f"\n{label}: {len(ranked)} preliminary dated matches ({window})", flush=True)
+    omitted = len(all_ranked) - len(ranked)
+    if omitted:
+        print(f"  {omitted} other saved records outside this preview; "
+              "older/unknown dates remain available in shortlist.", flush=True)
+    for x in ranked[:max(1, limit)]:
+        r = x.row
+        print(f"  {r['id']:>5} {r['category']} {r['score']:>3} {r['job_type']:13} "
+              f"{_short(r['title'], 58)} | {_short(r['company'], 28)} | "
+              f"published {r['posted_at'] or 'unknown'} | {r['record_status']}", flush=True)
+    if ranked:
+        print("  Preliminary matches: confirm full requirements, current posting and "
+              "application destination before preparing an application.", flush=True)
 
 
 def _short(text: str | None, width: int) -> str:
@@ -1275,6 +1340,8 @@ def build_parser() -> argparse.ArgumentParser:
     sea.add_argument("--source", action="append",
                      help="only this source (repeatable), e.g. --source manual")
     sea.add_argument("--no-cache", action="store_true", help="ignore cached responses")
+    sea.add_argument("--full", action="store_true", help="run the full configured source sweep instead of quick search")
+    sea.add_argument("--limit", type=int, default=10, help="maximum matches displayed per source (does not limit stored jobs)")
     sea.set_defaults(func=cmd_search)
 
     cf = sub.add_parser("careers-find", help="find the official careers page / job feed of the "

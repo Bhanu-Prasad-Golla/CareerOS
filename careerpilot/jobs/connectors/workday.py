@@ -62,6 +62,8 @@ class WorkdayConnector(Connector):
     def _search(self, base: str, company: str, query: str, facets: dict) -> list[RawJob]:
         jobs, offset = [], 0
         for _ in range(int(self.config.get("max_pages", 3))):
+            if self.over_budget():
+                break
             data = self.http.post_json(base + "/jobs", {"appliedFacets": facets, "limit": 20,
                                                         "offset": offset, "searchText": query})
             page = data.get("jobPostings") or []
@@ -88,6 +90,8 @@ class WorkdayConnector(Connector):
                                                          "offset": 0, "searchText": ""})
             facets = germany_facet(first.get("facets") or [])
         for query in t.get("queries") or self.config.get("queries") or DEFAULT_QUERIES:
+            if self.over_budget():
+                break
             for job in self._search(base, company, query, facets):
                 found.setdefault(f"{base}{job.external_id}", job)
         failures = 0
@@ -129,6 +133,8 @@ class WorkdayConnector(Connector):
                 # one failing employer must not discard the others (jobs already found stay)
                 failed.append(t["company"])
                 self.notes.append(f"{t['company']} skipped: {str(exc) or exc.__class__.__name__}")
+        if self.over_budget() and not any("time budget" in n for n in self.notes):
+            self.notes.append("time budget reached; tenant searches or job details incomplete")
         self.count("tenants_failed", len(failed))
         if failed and len(failed) == len(tenants) and not found:
             raise ConnectorError("all tenants failed: " + "; ".join(self.notes))

@@ -29,6 +29,11 @@ class Connector(ABC):
         max_seconds = self.config.get("max_seconds")
         self._deadline = time.monotonic() + float(max_seconds) if max_seconds else None
 
+    def start_fetch(self) -> None:
+        """Start the soft source budget when its worker actually begins fetching."""
+        seconds = self.config.get("max_seconds")
+        self._deadline = time.monotonic() + float(seconds) if seconds else None
+
     def over_budget(self) -> bool:
         """True once the configured `max_seconds` time budget of this source is used up."""
         return self._deadline is not None and time.monotonic() >= self._deadline

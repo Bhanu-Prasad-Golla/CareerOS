@@ -170,6 +170,12 @@ class BundesagenturConnector(Connector):
         searches = self.searches()
         if not searches:
             raise ConnectorError("No queries, city_search or employers configured")
+        limit = self.config.get("max_searches")
+        if limit is not None and len(searches) > int(limit):
+            total = len(searches)
+            searches = searches[:max(1, int(limit))]
+            self.notes.append(f"quick-search limit: {len(searches)} of {total} planned searches; "
+                              "use search --full for the full sweep")
         found: dict[str, RawJob] = {}
         failures = consecutive = done = 0
         last_error = ""

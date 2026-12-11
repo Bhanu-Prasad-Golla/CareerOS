@@ -125,6 +125,7 @@ def run_discovery(conn: sqlite3.Connection, config: dict, http, base_dir: Path,
                   only: list[str] | None = None, overrides: dict | None = None,
                   min_interval_hours: float | None = None,
                   max_workers: int = MAX_PARALLEL_SOURCES,
+                  on_source=None,
                   ) -> tuple[list[SourceReport], list[int]]:
     """overrides: per-source config overrides (e.g. fresh-only scans);
     min_interval_hours: skip online sources searched successfully more recently.
@@ -141,6 +142,7 @@ def run_discovery(conn: sqlite3.Connection, config: dict, http, base_dir: Path,
     names = only or enabled
     reports: list[SourceReport] = []
     touched: list[int] = []
+    scoring_seconds = 0.0
     profile = build_profile(conn)
     relevant = make_relevance(profile)
 
@@ -181,65 +183,72 @@ def run_discovery(conn: sqlite3.Connection, config: dict, http, base_dir: Path,
     def fetch_one(connector):
         t0 = time.perf_counter()
         try:
+            connector.start_fetch()
             return connector.fetch(), None, time.perf_counter() - t0
         except Exception as exc:           # one broken source must never stop the others
             return [], exc, time.perf_counter() - t0
 
-    fetched: dict[str, tuple] = {}
-    if plan:
-        workers = max(1, min(max_workers, len(plan)))
-        if workers == 1:
-            fetched = {n: fetch_one(c) for n, (c, _) in plan.items()}
-        else:
-            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="fetch") as pool:
-                futures = {n: pool.submit(fetch_one, c) for n, (c, _) in plan.items()}
-                fetched = {n: f.result() for n, f in futures.items()}
-
-    # ---- phase 3: process in source order (deterministic de-duplication)
-    metrics = []
-    for rep in reports:
-        name = rep.source
-        if name not in plan:
-            continue
-        connector, started = plan[name]
-        jobs, exc, seconds = fetched[name]
-        rep.seconds = round(seconds, 2)
-        if exc is not None:
-            rep.error = str(exc) or exc.__class__.__name__
-            if not isinstance(exc, (ConnectorError, OSError, ValueError)):
-                rep.error = f"{exc.__class__.__name__}: {rep.error}"
+    # Futures stay alive while results are saved in deterministic source order.
+    # A slow source no longer prevents earlier, completed sources being scored/shown.
+    workers = max(1, min(max_workers, len(plan) or 1))
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="fetch") as pool:
+        futures = {n: pool.submit(fetch_one, c) for n, (c, _) in plan.items()}
+        # ---- phase 3: process in source order (deterministic de-duplication)
+        metrics = []
+        for rep in reports:
+            name = rep.source
+            if name not in plan:
+                continue
+            connector, started = plan[name]
+            jobs, exc, seconds = futures[name].result()
+            rep.seconds = round(seconds, 2)
+            if exc is not None:
+                rep.error = str(exc) or exc.__class__.__name__
+                if not isinstance(exc, (ConnectorError, OSError, ValueError)):
+                    rep.error = f"{exc.__class__.__name__}: {rep.error}"
+                record_run(conn, rep, started)
+                metrics.append(_metric(rep, connector))
+                if on_source:
+                    on_source(rep, [])
+                continue
+            source_ids = []
+            rep.fetched = len(jobs)
+            for job in jobs:
+                user_provided = job.source.startswith(USER_PROVIDED_PREFIXES)
+                if not user_provided and not relevant(job):
+                    continue
+                country = infer_country(job.location, job.country)
+                if not user_provided and country and country not in EUROPE:
+                    rep.outside_europe += 1
+                    continue
+                rep.relevant += 1
+                job_id, is_new = save_job(conn, job, detect_skills(f"{job.title}\n{job.description}"))
+                rep.new += is_new
+                rep.duplicates += not is_new
+                touched.append(job_id)
+                source_ids.append(job_id)
+            dates = getattr(connector, "detail_dates", None)
+            if dates:
+                state = load_detail_state(base_dir)
+                state.update(dates)
+                save_detail_state(base_dir, state)
+            notes = getattr(connector, "notes", [])
+            if notes:
+                rep.note = "; ".join(notes)
+            conn.commit()
             record_run(conn, rep, started)
             metrics.append(_metric(rep, connector))
-            continue
-        rep.fetched = len(jobs)
-        for job in jobs:
-            user_provided = job.source.startswith(USER_PROVIDED_PREFIXES)
-            if not user_provided and not relevant(job):
-                continue
-            country = infer_country(job.location, job.country)
-            if not user_provided and country and country not in EUROPE:
-                rep.outside_europe += 1
-                continue
-            rep.relevant += 1
-            job_id, is_new = save_job(conn, job, detect_skills(f"{job.title}\n{job.description}"))
-            rep.new += is_new
-            rep.duplicates += not is_new
-            touched.append(job_id)
-        dates = getattr(connector, "detail_dates", None)
-        if dates:
-            state = load_detail_state(base_dir)
-            state.update(dates)
-            save_detail_state(base_dir, state)
-        notes = getattr(connector, "notes", [])
-        if notes:
-            rep.note = "; ".join(notes)
-        conn.commit()
-        record_run(conn, rep, started)
-        metrics.append(_metric(rep, connector))
+            if on_source:
+                score_started = time.perf_counter()
+                score_jobs(conn, sorted(set(source_ids)), profile)
+                scoring_seconds += time.perf_counter() - score_started
+                on_source(rep, source_ids)
 
     t0 = time.perf_counter()
-    score_jobs(conn, sorted(set(touched)), profile)
-    write_metrics(base_dir, metrics, http, scoring_seconds=time.perf_counter() - t0)
+    if not on_source:
+        score_jobs(conn, sorted(set(touched)), profile)
+    scoring_seconds += time.perf_counter() - t0
+    write_metrics(base_dir, metrics, http, scoring_seconds=scoring_seconds)
     if any(r.error is None and r.fetched for r in reports):
         configured = {e["name"] for e in
                       ((config.get("sources") or {}).get("bundesagentur") or {}).get("employers", [])}

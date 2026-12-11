@@ -294,6 +294,29 @@ and team work never count; anything else a posting asks for is listed as
 - The database blocks any application marked `approved` or `submitted` unless
   `approved_by_user = 1`.
 
+## Interactive search responsiveness
+
+`python -m careerpilot search` shows saved matches immediately, then source results
+as they are saved and scored. Saved records are explicitly labelled as not freshly
+verified. The preview focuses on internships, Master's theses and working-student
+roles. Submitted jobs and passed deadlines are omitted; full-time roles remain
+available in shortlist.
+It first shows dated matches within seven days; only if none qualify does it show
+the 8-30-day fallback. Older and unknown-date jobs stay in the saved shortlist.
+Existing qualification categories and ranking within each preview tier are retained.
+
+Normal search uses a limited sweep: Bundesagentur selects 10 rotating generated
+terms and at most 40 total searches; Bundesagentur, SmartRecruiters, Workday,
+Greenhouse and Personio have 90-second soft source budgets. Omitted searches and
+details are reported as PARTIAL, never as complete coverage. A running network
+request and its bounded retries can exceed the soft budget. Other connector types
+retain their normal limits. Sources still respect their existing rate limits.
+
+Use `python -m careerpilot search --full` for the broader sweep, or add `--source`
+to check a particular source. `--limit 10` controls display size, not storage.
+`daily` and `scan` retain their existing scope. No applications are created or sent
+by search. Current employer availability must still be verified before applying.
+
 ## Running tests
 
 ```powershell

@@ -132,6 +132,8 @@ class SmartRecruitersConnector(Connector):
         """One search, paginated (100 per page) up to max_pages."""
         jobs, offset = [], 0
         for _ in range(int(self.config.get("max_pages", 3))):
+            if self.over_budget():
+                break
             params = {"limit": 100, "offset": offset}
             if query:
                 params["q"] = query
@@ -149,7 +151,11 @@ class SmartRecruitersConnector(Connector):
         found: dict[str, RawJob] = {}
         for entry in _entries(self.config, "companies", ("id", "company")):
             url = f"https://api.smartrecruiters.com/v1/companies/{entry['id']}/postings"
+            if self.over_budget():
+                break
             for query in entry.get("queries") or [None]:
+                if self.over_budget():
+                    break
                 for job in self._list(url, entry, query):
                     found.setdefault(f"{entry['id']}:{job.external_id}", job)
             for key, job in list(found.items()):
@@ -157,8 +163,18 @@ class SmartRecruitersConnector(Connector):
                     continue
                 if not self.relevant(job):
                     continue
-                detail = self.http.get_json(f"{url}/{job.external_id}")
-                apply_smartrecruiters_detail(job, detail)
+                if self.over_budget():
+                    self.count("details_not_fetched")
+                    continue
+                try:
+                    detail = self.http.get_json(f"{url}/{job.external_id}")
+                    apply_smartrecruiters_detail(job, detail)
+                except (OSError, ValueError):
+                    self.count("details_failed")
+        if self.over_budget():
+            self.notes.append("time budget reached; employer searches or job details incomplete")
+        if self.counters.get("details_failed"):
+            self.notes.append(f"{self.counters['details_failed']} job details failed; listings kept")
         return list(found.values())   # discovery drops the irrelevant ones
 
 
